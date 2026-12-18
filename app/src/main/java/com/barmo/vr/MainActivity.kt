@@ -2,7 +2,13 @@ package com.barmo.vr
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Editable
@@ -75,7 +81,38 @@ class MainActivity : AppCompatActivity() {
     private var handPointerDownTime = 0L
     private var handPointerX = 0f
     private var handPointerY = 0f
+    private var handPointerVisible = false
     private var thermalLowMode = false
+    private var vrExitButton: Button? = null
+    private val vrCaptureHandler = Handler(Looper.getMainLooper())
+    private val vrCaptureRunnable = object : Runnable {
+        override fun run() {
+            if (!isVrMode) return
+            val browserBody = activeBrowserBody()
+            if (browserBody != null && browserBody.width > 0 && browserBody.height > 0) {
+                val bitmap = Bitmap.createBitmap(800, 450, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(Color.BLACK)
+                canvas.save()
+                canvas.scale(800f / browserBody.width, 450f / browserBody.height)
+                browserBody.draw(canvas)
+                canvas.restore()
+                if (handPointerVisible) {
+                    val rootW = binding.rootContainer.width.toFloat().coerceAtLeast(1f)
+                    val rootH = binding.rootContainer.height.toFloat().coerceAtLeast(1f)
+                    val cursor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.rgb(80, 220, 255)
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawCircle(handPointerX / rootW * 800f, handPointerY / rootH * 450f, 12f, cursor)
+                    cursor.color = Color.WHITE
+                    canvas.drawCircle(handPointerX / rootW * 800f, handPointerY / rootH * 450f, 4f, cursor)
+                }
+                binding.vrGlSurfaceView.submitBrowserBitmap(bitmap)
+            }
+            vrCaptureHandler.postDelayed(this, 100L)
+        }
+    }
 
     private val thermalStatusListener = PowerManager.OnThermalStatusChangedListener { status ->
         runOnUiThread {
@@ -165,6 +202,17 @@ class MainActivity : AppCompatActivity() {
         )
 
         setupDockListeners()
+        binding.vrGlSurfaceView.setOnTouchListener { _, event ->
+            if (!isVrMode) return@setOnTouchListener false
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                handPointerDownTime = SystemClock.uptimeMillis()
+            }
+            dispatchHandTouch(event.actionMasked, event.x, event.y)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                handPointerDownTime = 0L
+            }
+            true
+        }
         observeSettingsAndWindows()
 
         // Open default home hub window
@@ -213,12 +261,45 @@ class MainActivity : AppCompatActivity() {
         isVrMode = !isVrMode
         binding.vrGlSurfaceView.visibility = if (isVrMode) View.VISIBLE else View.GONE
         binding.btnVrToggle.text = if (isVrMode) getString(R.string.desktop_mode) else getString(R.string.vr_mode)
+        if (isVrMode) {
+            var hasBrowser = windowManager.windows.value.any { it.type == WindowType.BROWSER && !it.isMinimized }
+            if (!hasBrowser) {
+                openOrFocusWindow(WindowType.BROWSER, "VR Browser", "https://www.youtube.com")
+            }
+            binding.vrGlSurfaceView.bringToFront()
+            val exit = vrExitButton ?: Button(this).apply {
+                text = "EXIT VR"
+                setOnClickListener { toggleVrMode() }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END
+                ).apply { setMargins(0, 20, 20, 0) }
+                binding.rootContainer.addView(this)
+                vrExitButton = this
+            }
+            exit.visibility = View.VISIBLE
+            exit.bringToFront()
+            vrCaptureHandler.removeCallbacks(vrCaptureRunnable)
+            vrCaptureHandler.post(vrCaptureRunnable)
+        } else {
+            vrCaptureHandler.removeCallbacks(vrCaptureRunnable)
+            vrExitButton?.visibility = View.GONE
+            binding.btnVrToggle.bringToFront()
+        }
         Toast.makeText(
             this,
-            if (isVrMode) "VR Stereo Mode (${binding.vrGlSurfaceView.sensorModeName()})"
+            if (isVrMode) "VR Browser (${binding.vrGlSurfaceView.sensorModeName()})"
             else "Virtual Desktop Mode",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun activeBrowserBody(): View? {
+        val active = windowManager.windows.value
+            .filter { it.type == WindowType.BROWSER && !it.isMinimized }
+            .maxByOrNull { it.zIndex } ?: return null
+        return windowViews[active.id]?.findViewWithTag("vr-browser-body")
     }
 
     private fun observeSettingsAndWindows() {
@@ -557,6 +638,7 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(10, 4, 10, 10)
+            tag = "vr-browser-body"
         }
 
         val urlInput = EditText(this).apply {
@@ -880,6 +962,7 @@ class MainActivity : AppCompatActivity() {
 
         when (event) {
             is GestureEvent.CursorMove -> {
+                handPointerVisible = true
                 binding.handCursorView.visibility = View.VISIBLE
                 binding.handCursorView.x = event.x * w
                 binding.handCursorView.y = event.y * h
@@ -914,9 +997,14 @@ class MainActivity : AppCompatActivity() {
     private fun dispatchHandTouch(action: Int, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         val downTime = if (action == MotionEvent.ACTION_DOWN) now else handPointerDownTime
-        val touch = MotionEvent.obtain(downTime, now, action, x, y, 0)
+        val target = if (isVrMode) activeBrowserBody() else null
+        val rootW = binding.rootContainer.width.toFloat().coerceAtLeast(1f)
+        val rootH = binding.rootContainer.height.toFloat().coerceAtLeast(1f)
+        val targetX = if (target != null) x / rootW * target.width else x
+        val targetY = if (target != null) y / rootH * target.height else y
+        val touch = MotionEvent.obtain(downTime, now, action, targetX, targetY, 0)
         try {
-            binding.rootContainer.dispatchTouchEvent(touch)
+            (target ?: binding.rootContainer).dispatchTouchEvent(touch)
         } finally {
             touch.recycle()
         }
@@ -941,9 +1029,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         binding.vrGlSurfaceView.onResume()
+        if (isVrMode) vrCaptureHandler.post(vrCaptureRunnable)
     }
 
     override fun onPause() {
+        vrCaptureHandler.removeCallbacks(vrCaptureRunnable)
         binding.vrGlSurfaceView.onPause()
         super.onPause()
     }

@@ -3,6 +3,8 @@ package com.barmo.vr.rendering
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.graphics.Bitmap
+import android.opengl.GLUtils
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -25,11 +27,19 @@ class VrStereoRenderer(
     private var mvpHandle = 0
     private var posHandle = 0
     private var colorHandle = 0
+    private var texCoordHandle = 0
+    private var samplerHandle = 0
+    private var texturedHandle = 0
+    private var browserTextureId = 0
+    private val bitmapLock = Any()
+    private var pendingBrowserBitmap: Bitmap? = null
+    private var hasBrowserTexture = false
 
     private lateinit var quadVertices: FloatBuffer
     private lateinit var mainPanelColors: FloatBuffer
     private lateinit var sidePanelColors: FloatBuffer
     private lateinit var floorGridColors: FloatBuffer
+    private lateinit var textureCoordinates: FloatBuffer
 
     private val projectionMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -53,6 +63,17 @@ class VrStereoRenderer(
         mvpHandle = GLES20.glGetUniformLocation(program, "uMVPMatrix")
         posHandle = GLES20.glGetAttribLocation(program, "vPosition")
         colorHandle = GLES20.glGetAttribLocation(program, "vColor")
+        texCoordHandle = GLES20.glGetAttribLocation(program, "vTexCoord")
+        samplerHandle = GLES20.glGetUniformLocation(program, "uTexture")
+        texturedHandle = GLES20.glGetUniformLocation(program, "uTextured")
+        val textures = IntArray(1)
+        GLES20.glGenTextures(1, textures, 0)
+        browserTextureId = textures[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTextureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
         val coords = floatArrayOf(
             -1.0f,  0.62f, 0f,
@@ -63,6 +84,10 @@ class VrStereoRenderer(
              1.0f,  0.62f, 0f
         )
         quadVertices = toFloatBuffer(coords)
+        textureCoordinates = toFloatBuffer(floatArrayOf(
+            0f, 1f, 0f, 0f, 1f, 0f,
+            0f, 1f, 1f, 0f, 1f, 1f
+        ))
         mainPanelColors = solidQuadColor(0.22f, 0.74f, 0.97f, 0.28f)
         sidePanelColors = solidQuadColor(0.65f, 0.55f, 0.98f, 0.24f)
         floorGridColors = solidQuadColor(0.10f, 0.16f, 0.26f, 0.55f)
@@ -74,6 +99,7 @@ class VrStereoRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        uploadBrowserBitmap()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val halfW = surfaceWidth / 2
         val aspect = halfW.toFloat() / surfaceHeight.toFloat()
@@ -104,12 +130,54 @@ class VrStereoRenderer(
 
         // Center Workspace Panel
         drawPanel(0f, 0.05f, -d, 0f, 1.05f * s, 1.05f * s, mainPanelColors)
+        if (hasBrowserTexture) {
+            drawBrowserPanel(0f, 0.05f, -d + 0.008f, 1.05f * s, 1.05f * s)
+        }
         // Left App Launcher Panel
         drawPanel(-2.05f * s, 0.02f, -d + 0.35f, 24f, 0.72f * s, 0.78f * s, sidePanelColors)
         // Right Browser Panel
         drawPanel(2.05f * s, 0.02f, -d + 0.35f, -24f, 0.72f * s, 0.78f * s, sidePanelColors)
         // Subtle Reference Floor Plane
         drawPanel(0f, -1.35f, -d, -90f, 3.2f, 2.2f, floorGridColors, rotateX = true)
+    }
+
+    fun submitBrowserBitmap(bitmap: Bitmap) {
+        synchronized(bitmapLock) {
+            pendingBrowserBitmap?.recycle()
+            pendingBrowserBitmap = bitmap
+        }
+    }
+
+    private fun uploadBrowserBitmap() {
+        val bitmap = synchronized(bitmapLock) {
+            pendingBrowserBitmap.also { pendingBrowserBitmap = null }
+        } ?: return
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTextureId)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        bitmap.recycle()
+        hasBrowserTexture = true
+    }
+
+    private fun drawBrowserPanel(x: Float, y: Float, z: Float, scaleX: Float, scaleY: Float) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.scaleM(modelMatrix, 0, scaleX, scaleY, 1f)
+        Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, tempMatrix, 0)
+        GLES20.glUseProgram(program)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniform1i(texturedHandle, 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, browserTextureId)
+        GLES20.glUniform1i(samplerHandle, 0)
+        GLES20.glEnableVertexAttribArray(posHandle)
+        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, 0, quadVertices)
+        GLES20.glEnableVertexAttribArray(texCoordHandle)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 0, textureCoordinates)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+        GLES20.glDisableVertexAttribArray(posHandle)
+        GLES20.glDisableVertexAttribArray(texCoordHandle)
+        GLES20.glUniform1i(texturedHandle, 0)
     }
 
     private fun drawPanel(
@@ -135,6 +203,7 @@ class VrStereoRenderer(
         Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, tempMatrix, 0)
 
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniform1i(texturedHandle, 0)
 
         GLES20.glEnableVertexAttribArray(posHandle)
         GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, 0, quadVertices)

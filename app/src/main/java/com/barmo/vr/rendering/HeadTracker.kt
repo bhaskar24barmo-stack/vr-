@@ -34,6 +34,8 @@ class HeadTracker(context: Context) : SensorEventListener {
 
     private var baseYawRad: Float = 0f
     private var basePitchRad: Float = 0f
+    private var rawYawRad: Float = 0f
+    private var rawPitchRad: Float = 0f
 
     val modeName: String
         get() = when {
@@ -61,8 +63,8 @@ class HeadTracker(context: Context) : SensorEventListener {
     }
 
     fun recenter() {
-        baseYawRad = yawRad + baseYawRad
-        basePitchRad = pitchRad + basePitchRad
+        baseYawRad = rawYawRad
+        basePitchRad = rawPitchRad
         yawRad = 0f
         pitchRad = 0f
     }
@@ -72,8 +74,7 @@ class HeadTracker(context: Context) : SensorEventListener {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
-                yawRad = orientationAngles[0] - baseYawRad
-                pitchRad = orientationAngles[1] - basePitchRad
+                updateTrackedOrientation()
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, accelValues, 0, 3)
@@ -89,17 +90,25 @@ class HeadTracker(context: Context) : SensorEventListener {
     private fun updateFallbackOrientation() {
         if (SensorManager.getRotationMatrix(rotationMatrix, null, accelValues, magValues)) {
             SensorManager.getOrientation(rotationMatrix, orientationAngles)
-            yawRad = orientationAngles[0] - baseYawRad
-            pitchRad = orientationAngles[1] - basePitchRad
+            updateTrackedOrientation()
         } else if (magnetometer == null && accelerometer != null) {
             // Gravity provides pitch/tilt only; yaw is intentionally unavailable without a compass.
             val tiltPitch = atan2(
                 -accelValues[0],
                 sqrt(accelValues[1] * accelValues[1] + accelValues[2] * accelValues[2])
             )
+            rawYawRad = 0f
+            rawPitchRad = tiltPitch
             yawRad = 0f
-            pitchRad = tiltPitch - basePitchRad
+            pitchRad = rawPitchRad - basePitchRad
         }
+    }
+
+    private fun updateTrackedOrientation() {
+        rawYawRad = orientationAngles[0]
+        rawPitchRad = orientationAngles[1]
+        yawRad = rawYawRad - baseYawRad
+        pitchRad = rawPitchRad - basePitchRad
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
