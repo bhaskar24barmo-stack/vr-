@@ -1,0 +1,806 @@
+package com.barmo.vr
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.barmo.vr.browser.BarmoWebViewClient
+import com.barmo.vr.browser.BrowserShortcuts
+import com.barmo.vr.camera.CameraPassthroughController
+import com.barmo.vr.core.DeviceCapabilities
+import com.barmo.vr.core.PerformanceMode
+import com.barmo.vr.core.PerformanceProfile
+import com.barmo.vr.core.PermissionManager
+import com.barmo.vr.core.ScreenCaptureManager
+import com.barmo.vr.databinding.ActivityMainBinding
+import com.barmo.vr.gestures.GestureEvent
+import com.barmo.vr.gestures.GestureRecognizer
+import com.barmo.vr.keyboard.VirtualKeyboardController
+import com.barmo.vr.launcher.AppInfo
+import com.barmo.vr.launcher.AppLauncherRepository
+import com.barmo.vr.rendering.VrCalibration
+import com.barmo.vr.settings.BarmoSettings
+import com.barmo.vr.tracking.HandTrackerController
+import com.barmo.vr.windows.VirtualWindow
+import com.barmo.vr.windows.WindowManager
+import com.barmo.vr.windows.WindowType
+import com.barmo.vr.workspace.WorkspaceManager
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var deviceCapabilities: DeviceCapabilities
+    private lateinit var appLauncherRepository: AppLauncherRepository
+    private lateinit var workspaceManager: WorkspaceManager
+    private lateinit var screenCaptureManager: ScreenCaptureManager
+    private lateinit var virtualKeyboard: VirtualKeyboardController
+    private lateinit var handTracker: HandTrackerController
+    private lateinit var cameraController: CameraPassthroughController
+
+    private val windowManager = WindowManager()
+    private val gestureRecognizer = GestureRecognizer()
+    private val windowViews = mutableMapOf<String, View>()
+
+    private var currentSettings = BarmoSettings()
+    private var currentProfile = PerformanceProfile.forMode(PerformanceMode.STANDARD)
+    private var isVrMode = false
+    private var draggingWindowId: String? = null
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results[android.Manifest.permission.CAMERA] == true) {
+            startCameraPassthrough()
+        } else {
+            Toast.makeText(this, R.string.camera_permission_needed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val ok = screenCaptureManager.onConsentResult(result.resultCode, result.data)
+        Toast.makeText(
+            this,
+            if (ok) "Screen capture session active" else "Screen capture cancelled",
+            Toast.LENGTH_SHORT
+        ).show()
+        binding.btnCapture.text = if (ok) "Stop Cap" else getString(R.string.screen_capture)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        enableImmersiveFullscreen()
+
+        val app = application as BarmoApp
+        deviceCapabilities = DeviceCapabilities.detect(this)
+        appLauncherRepository = AppLauncherRepository(this, app.database)
+        workspaceManager = WorkspaceManager(app.database)
+        screenCaptureManager = ScreenCaptureManager(this)
+        virtualKeyboard = VirtualKeyboardController(this, binding.virtualKeyboardContainer)
+
+        binding.tvDeviceTelemetry.text = deviceCapabilities.compactTelemetry()
+
+        handTracker = HandTrackerController(
+            context = this,
+            onState = { state ->
+                runOnUiThread {
+                    val events = gestureRecognizer.consume(state)
+                    events.forEach(::handleGestureEvent)
+                }
+            },
+            onStatusMessage = { msg ->
+                runOnUiThread { binding.tvTrackingStatus.text = msg }
+            }
+        )
+        handTracker.initialize()
+
+        cameraController = CameraPassthroughController(
+            context = this,
+            onFrame = { proxy ->
+                if (currentSettings.handTrackingEnabled) {
+                    handTracker.processFrame(proxy, currentProfile)
+                }
+            },
+            onCameraError = { msg ->
+                runOnUiThread {
+                    Toast.makeText(this, getString(R.string.camera_failed), Toast.LENGTH_SHORT).show()
+                    binding.cameraPreviewView.visibility = View.GONE
+                    binding.tvTrackingStatus.text = "Virtual BG ($msg)"
+                }
+            }
+        )
+
+        setupDockListeners()
+        observeSettingsAndWindows()
+
+        if (PermissionManager.hasCameraPermission(this)) {
+            startCameraPassthrough()
+        } else {
+            permissionLauncher.launch(PermissionManager.requiredStartupPermissions())
+        }
+
+        // Open default home hub window
+        openOrFocusWindow(WindowType.HOME, "BARMO VR Home")
+    }
+
+    private fun startCameraPassthrough() {
+        if (!currentSettings.passthroughEnabled) {
+            binding.cameraPreviewView.visibility = View.GONE
+            return
+        }
+        binding.cameraPreviewView.visibility = View.VISIBLE
+        cameraController.start(this, binding.cameraPreviewView, currentProfile)
+    }
+
+    private fun setupDockListeners() {
+        binding.btnApps.setOnClickListener { openOrFocusWindow(WindowType.LAUNCHER, "Android Apps") }
+        binding.btnBrowser.setOnClickListener {
+            openOrFocusWindow(WindowType.BROWSER, "Web Browser", "https://www.google.com")
+        }
+        binding.btnWorkspaces.setOnClickListener { openOrFocusWindow(WindowType.WORKSPACE, "Workspaces") }
+        binding.btnKeyboard.setOnClickListener { virtualKeyboard.toggle() }
+        binding.btnRecenter.setOnClickListener {
+            binding.vrGlSurfaceView.recenter()
+            Toast.makeText(this, "View recentered", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnSettings.setOnClickListener { openOrFocusWindow(WindowType.SETTINGS, "Device & VR Settings") }
+        binding.btnVrToggle.setOnClickListener { toggleVrMode() }
+        binding.btnCapture.setOnClickListener {
+            if (screenCaptureManager.isCapturing) {
+                screenCaptureManager.stopCapture()
+                binding.btnCapture.text = getString(R.string.screen_capture)
+            } else {
+                screenCaptureLauncher.launch(screenCaptureManager.createConsentIntent())
+            }
+        }
+    }
+
+    private fun toggleVrMode() {
+        isVrMode = !isVrMode
+        binding.vrGlSurfaceView.visibility = if (isVrMode) View.VISIBLE else View.GONE
+        binding.btnVrToggle.text = if (isVrMode) getString(R.string.desktop_mode) else getString(R.string.vr_mode)
+        Toast.makeText(
+            this,
+            if (isVrMode) "VR Stereo Mode (${binding.vrGlSurfaceView.sensorModeName()})"
+            else "Virtual Desktop Mode",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun observeSettingsAndWindows() {
+        val app = application as BarmoApp
+        lifecycleScope.launch {
+            app.settingsRepository.settingsFlow.collect { settings ->
+                currentSettings = settings
+                currentProfile = PerformanceProfile.forMode(settings.performanceMode)
+                binding.vrGlSurfaceView.updateCalibration(settings.calibration)
+                binding.cameraPreviewView.visibility =
+                    if (settings.passthroughEnabled) View.VISIBLE else View.GONE
+            }
+        }
+
+        lifecycleScope.launch {
+            windowManager.windows.collect { windows ->
+                syncWindowViews(windows)
+            }
+        }
+    }
+
+    private fun openOrFocusWindow(type: WindowType, title: String, url: String? = null) {
+        val created = windowManager.openWindow(type, title, currentProfile, url)
+        if (created == null) {
+            Toast.makeText(
+                this,
+                "Window limit reached (${currentProfile.maxVirtualWindows}) for ${currentProfile.mode.name} mode",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun syncWindowViews(windows: List<VirtualWindow>) {
+        val activeIds = windows.map { it.id }.toSet()
+        val toRemove = windowViews.keys.filter { it !in activeIds }
+        toRemove.forEach { id ->
+            windowViews.remove(id)?.let { binding.windowHostContainer.removeView(it) }
+        }
+
+        windows.forEach { w ->
+            val existing = windowViews[w.id]
+            if (existing == null) {
+                val view = buildWindowView(w)
+                windowViews[w.id] = view
+                binding.windowHostContainer.addView(view)
+            } else {
+                val lp = existing.layoutParams as FrameLayout.LayoutParams
+                lp.width = w.widthPx
+                lp.height = w.heightPx
+                existing.layoutParams = lp
+                existing.x = w.x
+                existing.y = w.y
+                existing.elevation = w.zIndex.toFloat()
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildWindowView(window: VirtualWindow): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_panel_glass)
+            layoutParams = FrameLayout.LayoutParams(window.widthPx, window.heightPx)
+            x = window.x
+            y = window.y
+            elevation = window.zIndex.toFloat()
+        }
+
+        // Draggable title bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 10, 12, 10)
+        }
+        val titleTv = TextView(this).apply {
+            text = window.title
+            textSize = 13f
+            setTextColor(getColor(R.color.barmo_accent))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(20, 4, 20, 4)
+            setOnClickListener { windowManager.close(window.id) }
+        }
+        header.addView(titleTv)
+        header.addView(closeBtn)
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0f
+        var startY = 0f
+        header.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    windowManager.focus(window.id)
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = container.x
+                    startY = container.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val nx = startX + (event.rawX - downRawX)
+                    val ny = startY + (event.rawY - downRawY)
+                    container.x = nx.coerceAtLeast(0f)
+                    container.y = ny.coerceAtLeast(0f)
+                    windowManager.move(window.id, container.x, container.y)
+                    true
+                }
+                else -> false
+            }
+        }
+
+        container.addView(header)
+
+        val body = when (window.type) {
+            WindowType.HOME -> buildHomeBody()
+            WindowType.LAUNCHER -> buildLauncherBody()
+            WindowType.BROWSER -> buildBrowserBody(window.payloadUrl ?: "https://www.google.com")
+            WindowType.WORKSPACE -> buildWorkspaceBody()
+            WindowType.SETTINGS -> buildSettingsBody()
+        }
+        container.addView(body, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        return container
+    }
+
+    private fun buildHomeBody(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 18, 28, 24)
+        }
+        box.addView(TextView(this).apply {
+            text = "Welcome to BARMO VR"
+            textSize = 18f
+            setTextColor(getColor(R.color.barmo_text_primary))
+        })
+        box.addView(TextView(this).apply {
+            text = "Native spatial desktop tuned for ${deviceCapabilities.model} (${deviceCapabilities.sensorSummary}).
+
+Third-party apps launch externally via Android Intents; web apps run inside BARMO WebView windows."
+            textSize = 12f
+            setPadding(0, 12, 0, 18)
+            setTextColor(getColor(R.color.barmo_text_secondary))
+        })
+        val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        quickRow.addView(Button(this).apply {
+            text = "Open Apps"
+            setOnClickListener { openOrFocusWindow(WindowType.LAUNCHER, "Android Apps") }
+        })
+        quickRow.addView(Button(this).apply {
+            text = "New Browser"
+            setOnClickListener { openOrFocusWindow(WindowType.BROWSER, "Web Browser") }
+        })
+        quickRow.addView(Button(this).apply {
+            text = "Enter VR"
+            setOnClickListener { if (!isVrMode) toggleVrMode() }
+        })
+        box.addView(quickRow)
+        return box
+    }
+
+    private fun buildLauncherBody(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20, 8, 20, 16)
+        }
+        val searchInput = EditText(this).apply {
+            hint = getString(R.string.search_apps_hint)
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setHintTextColor(getColor(R.color.barmo_text_secondary))
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) virtualKeyboard.targetEditText = this
+            }
+        }
+        root.addView(searchInput)
+
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(listContainer) }
+        root.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        fun refresh(query: String) {
+            lifecycleScope.launch {
+                val apps = appLauncherRepository.loadLaunchableApps(query)
+                listContainer.removeAllViews()
+                if (apps.isEmpty()) {
+                    listContainer.addView(TextView(this@MainActivity).apply {
+                        text = "No matching launchable apps found."
+                        setTextColor(getColor(R.color.barmo_text_secondary))
+                        setPadding(8, 16, 8, 16)
+                    })
+                    return@launch
+                }
+                apps.take(40).forEach { app ->
+                    listContainer.addView(createAppRow(app) { refresh(query) })
+                }
+            }
+        }
+
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = refresh(s?.toString().orEmpty())
+        })
+
+        refresh("")
+        return root
+    }
+
+    private fun createAppRow(app: AppInfo, onFavChanged: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(8, 6, 8, 6)
+        }
+        val nameTv = TextView(this).apply {
+            text = "${if (app.isFavorite) "★ " else ""}${app.label}"
+            textSize = 13f
+            setTextColor(getColor(R.color.barmo_text_primary))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val favBtn = Button(this).apply {
+            text = if (app.isFavorite) "Unfav" else "Fav"
+            textSize = 10f
+            setOnClickListener {
+                lifecycleScope.launch {
+                    appLauncherRepository.toggleFavorite(app)
+                    onFavChanged()
+                }
+            }
+        }
+        val openBtn = Button(this).apply {
+            text = "Launch"
+            textSize = 10f
+            setOnClickListener {
+                lifecycleScope.launch {
+                    val ok = appLauncherRepository.launchExternalApp(app.packageName, app.label)
+                    if (!ok) Toast.makeText(this@MainActivity, "Unable to open ${app.label}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        row.addView(nameTv)
+        row.addView(favBtn)
+        row.addView(openBtn)
+        return row
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun buildBrowserBody(initialUrl: String): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(10, 4, 10, 10)
+        }
+
+        val urlInput = EditText(this).apply {
+            setText(initialUrl)
+            hint = getString(R.string.url_hint)
+            textSize = 12f
+            setSingleLine(true)
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setHintTextColor(getColor(R.color.barmo_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) virtualKeyboard.targetEditText = this
+            }
+        }
+
+        val webView = WebView(this)
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+
+        val client = BarmoWebViewClient(
+            context = this,
+            onPageUpdated = { url, loading ->
+                runOnUiThread {
+                    urlInput.setText(url)
+                    progressBar.visibility = if (loading) View.VISIBLE else View.GONE
+                }
+            },
+            onIncompatibleUrl = { badUrl ->
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Page may require external browser: $badUrl",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+        webView.webViewClient = client
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            }
+        }
+
+        val navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        navBar.addView(Button(this).apply {
+            text = "◀"
+            textSize = 11f
+            minWidth = 0
+            setOnClickListener { if (webView.canGoBack()) webView.goBack() }
+        })
+        navBar.addView(Button(this).apply {
+            text = "▶"
+            textSize = 11f
+            minWidth = 0
+            setOnClickListener { if (webView.canGoForward()) webView.goForward() }
+        })
+        navBar.addView(urlInput)
+        navBar.addView(Button(this).apply {
+            text = "Go"
+            textSize = 11f
+            minWidth = 0
+            setOnClickListener {
+                webView.loadUrl(BrowserShortcuts.normalizeInputToUrl(urlInput.text.toString()))
+            }
+        })
+        navBar.addView(Button(this).apply {
+            text = "↻"
+            textSize = 11f
+            minWidth = 0
+            setOnClickListener { webView.reload() }
+        })
+        navBar.addView(Button(this).apply {
+            text = "Ext"
+            textSize = 10f
+            minWidth = 0
+            setOnClickListener {
+                client.openExternally(webView.url ?: urlInput.text.toString())
+            }
+        })
+
+        val shortcutsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        BrowserShortcuts.DEFAULT.forEach { sc ->
+            shortcutsRow.addView(Button(this).apply {
+                text = sc.title
+                textSize = 10f
+                setOnClickListener {
+                    urlInput.setText(sc.url)
+                    webView.loadUrl(sc.url)
+                }
+            })
+        }
+
+        root.addView(navBar)
+        root.addView(shortcutsRow)
+        root.addView(progressBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 6
+        ))
+        root.addView(webView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        webView.loadUrl(BrowserShortcuts.normalizeInputToUrl(initialUrl))
+        return root
+    }
+
+    private fun buildWorkspaceBody(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20, 10, 20, 16)
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Workspace name (e.g., Study, Media)"
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setHintTextColor(getColor(R.color.barmo_text_secondary))
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) virtualKeyboard.targetEditText = this
+            }
+        }
+        val saveBtn = Button(this).apply {
+            text = "Save Current Window Layout"
+            setOnClickListener {
+                lifecycleScope.launch {
+                    workspaceManager.saveWorkspace(
+                        nameInput.text.toString(),
+                        windowManager.windows.first()
+                    )
+                    Toast.makeText(this@MainActivity, "Workspace saved", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lifecycleScope.launch {
+            workspaceManager.observeWorkspaces().collect { items ->
+                listBox.removeAllViews()
+                items.forEach { ws ->
+                    val row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    row.addView(TextView(this@MainActivity).apply {
+                        text = ws.name
+                        setTextColor(getColor(R.color.barmo_text_primary))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    row.addView(Button(this@MainActivity).apply {
+                        text = "Load"
+                        textSize = 10f
+                        setOnClickListener {
+                            windowManager.replaceAll(workspaceManager.parseLayout(ws.layoutJson))
+                        }
+                    })
+                    row.addView(Button(this@MainActivity).apply {
+                        text = "Del"
+                        textSize = 10f
+                        setOnClickListener {
+                            lifecycleScope.launch { workspaceManager.deleteWorkspace(ws) }
+                        }
+                    })
+                    listBox.addView(row)
+                }
+            }
+        }
+        root.addView(nameInput)
+        root.addView(saveBtn)
+        root.addView(ScrollView(this).apply { addView(listBox) })
+        return root
+    }
+
+    private fun buildSettingsBody(): View {
+        val app = application as BarmoApp
+        val root = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 24)
+        }
+
+        val info = TextView(this).apply {
+            text = "Device: ${deviceCapabilities.compactTelemetry()}
+" +
+                "Gyroscope: ${deviceCapabilities.hasGyroscope} | RotationVector: ${deviceCapabilities.hasRotationVector}
+" +
+                "Hand Tracking Model: ${if (handTracker.isAvailable) "Loaded" else "Missing (Touch Fallback)"}"
+            textSize = 11f
+            setTextColor(getColor(R.color.barmo_text_secondary))
+        }
+        col.addView(info)
+
+        val lowPerfSwitch = Switch(this).apply {
+            text = "Low Performance Mode (Battery / Thermal)"
+            isChecked = currentSettings.performanceMode == PerformanceMode.LOW
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setOnCheckedChangeListener { _, checked ->
+                lifecycleScope.launch {
+                    app.settingsRepository.setPerformanceMode(
+                        if (checked) PerformanceMode.LOW else PerformanceMode.STANDARD
+                    )
+                }
+            }
+        }
+        col.addView(lowPerfSwitch)
+
+        val passthroughSwitch = Switch(this).apply {
+            text = "Camera Passthrough"
+            isChecked = currentSettings.passthroughEnabled
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setOnCheckedChangeListener { _, checked ->
+                lifecycleScope.launch { app.settingsRepository.setPassthroughEnabled(checked) }
+            }
+        }
+        col.addView(passthroughSwitch)
+
+        val handSwitch = Switch(this).apply {
+            text = "Hand Tracking (MediaPipe)"
+            isChecked = currentSettings.handTrackingEnabled
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setOnCheckedChangeListener { _, checked ->
+                lifecycleScope.launch { app.settingsRepository.setHandTrackingEnabled(checked) }
+            }
+        }
+        col.addView(handSwitch)
+
+        col.addView(TextView(this).apply {
+            text = "VR Interface Distance"
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setPadding(0, 14, 0, 0)
+        })
+        col.addView(SeekBar(this).apply {
+            max = 40
+            progress = ((currentSettings.calibration.panelDistance - 1.2f) * 10f).toInt().coerceIn(0, 40)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val updated = currentSettings.calibration.copy(panelDistance = 1.2f + value / 10f)
+                    binding.vrGlSurfaceView.updateCalibration(updated)
+                    lifecycleScope.launch { app.settingsRepository.updateCalibration(updated) }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+        })
+
+        col.addView(TextView(this).apply {
+            text = "VR Panel Size"
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setPadding(0, 14, 0, 0)
+        })
+        col.addView(SeekBar(this).apply {
+            max = 100
+            progress = ((currentSettings.calibration.panelScale - 0.6f) * 100f).toInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val updated = currentSettings.calibration.copy(panelScale = 0.6f + value / 100f)
+                    binding.vrGlSurfaceView.updateCalibration(updated)
+                    lifecycleScope.launch { app.settingsRepository.updateCalibration(updated) }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+        })
+
+        root.addView(col)
+        return root
+    }
+
+    private fun handleGestureEvent(event: GestureEvent) {
+        val w = binding.rootContainer.width.toFloat().coerceAtLeast(1f)
+        val h = binding.rootContainer.height.toFloat().coerceAtLeast(1f)
+
+        when (event) {
+            is GestureEvent.CursorMove -> {
+                binding.handCursorView.visibility = View.VISIBLE
+                binding.handCursorView.x = event.x * w
+                binding.handCursorView.y = event.y * h
+            }
+            is GestureEvent.PinchSelect -> {
+                val px = event.x * w
+                val py = event.y * h
+                val hit = windowManager.windows.value
+                    .sortedByDescending { it.zIndex }
+                    .firstOrNull { win ->
+                        px >= win.x && px <= win.x + win.widthPx &&
+                            py >= win.y && py <= win.y + win.heightPx
+                    }
+                if (hit != null) {
+                    draggingWindowId = hit.id
+                    windowManager.focus(hit.id)
+                }
+            }
+            is GestureEvent.DragUpdate -> {
+                val id = draggingWindowId ?: return
+                val win = windowManager.windows.value.firstOrNull { it.id == id } ?: return
+                windowManager.move(id, win.x + event.deltaX * w, win.y + event.deltaY * h)
+            }
+            is GestureEvent.DragEnd -> {
+                draggingWindowId = null
+            }
+            is GestureEvent.OpenGestureMenu -> {
+                openOrFocusWindow(WindowType.WORKSPACE, "Workspaces")
+            }
+        }
+    }
+
+    private fun enableImmersiveFullscreen() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        binding.vrGlSurfaceView.onResume()
+    }
+
+    override fun onPause() {
+        binding.vrGlSurfaceView.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraController.release()
+        handTracker.close()
+        screenCaptureManager.stopCapture()
+    }
+}

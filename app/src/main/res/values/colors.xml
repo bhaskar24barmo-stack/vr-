@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="barmo_bg">#070B12</color>
+    <color name="barmo_surface">#CC111927</color>
+    <color name="barmo_surface_solid">#111927</color>
+    <color name="barmo_surface_elevated">#E6182235</color>
+    <color name="barmo_accent">#38BDF8</color>
+    <color name="barmo_accent_dark">#0284C7</color>
+    <color name="barmo_secondary">#A78BFA</color>
+    <color name="barmo_success">#34D399</color>
+    <color name="barmo_warning">#FBBF24</color>
+    <color name="barmo_error">#F87171</color>
+    <color name="barmo_text_primary">#F8FAFC</color>
+    <color name="barmo_text_secondary">#94A3B8</color>
+    <color name="barmo_border">#334155</color>
+</resources>

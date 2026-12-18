@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BarmoVR" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/barmo_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="colorPrimary">@color/barmo_accent</item>
+        <item name="colorSecondary">@color/barmo_secondary</item>
+        <item name="colorSurface">@color/barmo_surface_solid</item>
+        <item name="android:textColorPrimary">@color/barmo_text_primary</item>
+        <item name="android:textColorSecondary">@color/barmo_text_secondary</item>
+    </style>
+</resources>

@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/barmo_bg"
+    android:keepScreenOn="true">
+
+    <!-- Live CameraX rear-camera passthrough feed -->
+    <androidx.camera.view.PreviewView
+        android:id="@+id/cameraPreviewView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:implementationMode="performance" />
+
+    <!-- OpenGL ES Stereoscopic VR Rendering Layer (visible in VR mode) -->
+    <com.barmo.vr.rendering.VrGlSurfaceView
+        android:id="@+id/vrGlSurfaceView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Floating Virtual Desktop / Window Layer (touch fallback + multi-window host) -->
+    <FrameLayout
+        android:id="@+id/windowHostContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Virtual Hand Cursor Indicator -->
+    <View
+        android:id="@+id/handCursorView"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:background="@drawable/bg_button_accent"
+        android:elevation="24dp"
+        android:visibility="gone" />
+
+    <!-- Top Status HUD Bar -->
+    <LinearLayout
+        android:id="@+id/topHudBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_margin="12dp"
+        android:background="@drawable/bg_panel_glass"
+        android:elevation="16dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="8dp">
+
+        <TextView
+            android:id="@+id/tvBrand"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/home_title"
+            android:textColor="@color/barmo_accent"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvDeviceTelemetry"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Detecting device…"
+            android:textColor="@color/barmo_text_secondary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/tvTrackingStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_chip"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="Touch Mode"
+            android:textColor="@color/barmo_text_primary"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Bottom Floating Dock -->
+    <HorizontalScrollView
+        android:id="@+id/bottomDockScroll"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="12dp"
+        android:elevation="20dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/bottomDock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_panel_glass"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp">
+
+            <Button
+                android:id="@+id/btnApps"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/launcher"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnBrowser"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/browser"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnWorkspaces"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/workspaces"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnKeyboard"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/keyboard"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnVrToggle"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginHorizontal="4dp"
+                android:text="@string/vr_mode"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnRecenter"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/recenter"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnCapture"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/screen_capture"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnSettings"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="@string/settings"
+                android:textColor="@color/barmo_text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Built-in Floating Virtual Keyboard Overlay -->
+    <FrameLayout
+        android:id="@+id/virtualKeyboardContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="72dp"
+        android:background="@drawable/bg_panel_glass"
+        android:elevation="22dp"
+        android:padding="8dp"
+        android:visibility="gone" />
+</FrameLayout>
