@@ -287,6 +287,10 @@ class MainActivity : AppCompatActivity() {
             vrExitButton?.visibility = View.GONE
             binding.btnVrToggle.bringToFront()
         }
+        windowViews.values.forEach { window ->
+            window.findViewWithTag<View>("vr-screen-controls")?.visibility =
+                if (isVrMode) View.VISIBLE else View.GONE
+        }
         Toast.makeText(
             this,
             if (isVrMode) "VR Browser (${binding.vrGlSurfaceView.sensorModeName()})"
@@ -368,6 +372,8 @@ class MainActivity : AppCompatActivity() {
             }
             windowViews[w.id]?.findViewWithTag<View>("window-body")?.visibility =
                 if (w.isMinimized) View.GONE else View.VISIBLE
+            windowViews[w.id]?.findViewWithTag<View>("vr-screen-controls")?.visibility =
+                if (isVrMode && w.type == WindowType.BROWSER && !w.isMinimized) View.VISIBLE else View.GONE
         }
     }
 
@@ -765,8 +771,40 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        val vrControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = "vr-screen-controls"
+            visibility = View.GONE
+            setPadding(0, 2, 0, 2)
+        }
+        fun addVrControl(label: String, action: () -> Unit) {
+            vrControls.addView(Button(this).apply {
+                text = label
+                textSize = 9f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(8, 2, 8, 2)
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        addVrControl("Size −") {
+            updateVrCalibration { it.copy(panelScale = (it.panelScale - 0.1f).coerceAtLeast(0.6f)) }
+        }
+        addVrControl("Size +") {
+            updateVrCalibration { it.copy(panelScale = (it.panelScale + 0.1f).coerceAtMost(1.6f)) }
+        }
+        addVrControl("Near") {
+            updateVrCalibration { it.copy(panelDistance = (it.panelDistance - 0.2f).coerceAtLeast(1.2f)) }
+        }
+        addVrControl("Far") {
+            updateVrCalibration { it.copy(panelDistance = (it.panelDistance + 0.2f).coerceAtMost(5.2f)) }
+        }
+        addVrControl("Recenter") { binding.vrGlSurfaceView.recenter() }
+
         root.addView(navBar)
         root.addView(shortcutsRow)
+        root.addView(vrControls)
         root.addView(progressBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 6
         ))
@@ -1007,6 +1045,17 @@ class MainActivity : AppCompatActivity() {
             (target ?: binding.rootContainer).dispatchTouchEvent(touch)
         } finally {
             touch.recycle()
+        }
+    }
+
+    private fun updateVrCalibration(
+        transform: (com.barmo.vr.rendering.VrCalibration) -> com.barmo.vr.rendering.VrCalibration
+    ) {
+        val updated = transform(currentSettings.calibration)
+        currentSettings = currentSettings.copy(calibration = updated)
+        binding.vrGlSurfaceView.updateCalibration(updated)
+        lifecycleScope.launch {
+            (application as BarmoApp).settingsRepository.updateCalibration(updated)
         }
     }
 
