@@ -772,35 +772,47 @@ class MainActivity : AppCompatActivity() {
         }
 
         val vrControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             tag = "vr-screen-controls"
             visibility = View.GONE
             setPadding(0, 2, 0, 2)
         }
-        fun addVrControl(label: String, action: () -> Unit) {
-            vrControls.addView(Button(this).apply {
+        val sizeDistanceRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val fitRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addVrControl(row: LinearLayout, label: String, action: () -> Unit) {
+            row.addView(Button(this).apply {
                 text = label
-                textSize = 9f
+                textSize = 8f
                 minWidth = 0
                 minimumWidth = 0
-                setPadding(8, 2, 8, 2)
+                setPadding(4, 2, 4, 2)
                 setOnClickListener { action() }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
-        addVrControl("Size −") {
+        addVrControl(sizeDistanceRow, "Size −") {
             updateVrCalibration { it.copy(panelScale = (it.panelScale - 0.1f).coerceAtLeast(0.6f)) }
         }
-        addVrControl("Size +") {
+        addVrControl(sizeDistanceRow, "Size +") {
             updateVrCalibration { it.copy(panelScale = (it.panelScale + 0.1f).coerceAtMost(1.6f)) }
         }
-        addVrControl("Near") {
+        addVrControl(sizeDistanceRow, "Near") {
             updateVrCalibration { it.copy(panelDistance = (it.panelDistance - 0.2f).coerceAtLeast(1.2f)) }
         }
-        addVrControl("Far") {
+        addVrControl(sizeDistanceRow, "Far") {
             updateVrCalibration { it.copy(panelDistance = (it.panelDistance + 0.2f).coerceAtMost(5.2f)) }
         }
-        addVrControl("Recenter") { binding.vrGlSurfaceView.recenter() }
+        addVrControl(fitRow, "Lens −") {
+            updateVrCalibration { it.copy(ipdOffset = (it.ipdOffset - 0.002f).coerceAtLeast(0.02f)) }
+        }
+        addVrControl(fitRow, "Lens +") {
+            updateVrCalibration { it.copy(ipdOffset = (it.ipdOffset + 0.002f).coerceAtMost(0.08f)) }
+        }
+        addVrControl(fitRow, "Fit") {
+            updateVrCalibration { it.copy(panelScale = 1.0f, panelDistance = 2.4f) }
+        }
+        addVrControl(fitRow, "Recenter") { binding.vrGlSurfaceView.recenter() }
+        vrControls.addView(sizeDistanceRow)
+        vrControls.addView(fitRow)
 
         root.addView(navBar)
         root.addView(shortcutsRow)

@@ -37,8 +37,6 @@ class VrStereoRenderer(
 
     private lateinit var quadVertices: FloatBuffer
     private lateinit var mainPanelColors: FloatBuffer
-    private lateinit var sidePanelColors: FloatBuffer
-    private lateinit var floorGridColors: FloatBuffer
     private lateinit var textureCoordinates: FloatBuffer
 
     private val projectionMatrix = FloatArray(16)
@@ -89,8 +87,6 @@ class VrStereoRenderer(
             0f, 1f, 1f, 0f, 1f, 1f
         ))
         mainPanelColors = solidQuadColor(0.22f, 0.74f, 0.97f, 0.28f)
-        sidePanelColors = solidQuadColor(0.65f, 0.55f, 0.98f, 0.24f)
-        floorGridColors = solidQuadColor(0.10f, 0.16f, 0.26f, 0.55f)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -128,17 +124,12 @@ class VrStereoRenderer(
         val d = cal.panelDistance
         val s = cal.panelScale
 
-        // Center Workspace Panel
-        drawPanel(0f, 0.05f, -d, 0f, 1.05f * s, 1.05f * s, mainPanelColors)
         if (hasBrowserTexture) {
+            // The same world-anchored browser screen is rendered from each eye's viewport.
             drawBrowserPanel(0f, 0.05f, -d + 0.008f, 1.05f * s, 1.05f * s)
+        } else {
+            drawPanel(0f, 0.05f, -d, 0f, 1.05f * s, 1.05f * s, mainPanelColors)
         }
-        // Left App Launcher Panel
-        drawPanel(-2.05f * s, 0.02f, -d + 0.35f, 24f, 0.72f * s, 0.78f * s, sidePanelColors)
-        // Right Browser Panel
-        drawPanel(2.05f * s, 0.02f, -d + 0.35f, -24f, 0.72f * s, 0.78f * s, sidePanelColors)
-        // Subtle Reference Floor Plane
-        drawPanel(0f, -1.35f, -d, -90f, 3.2f, 2.2f, floorGridColors, rotateX = true)
     }
 
     fun submitBrowserBitmap(bitmap: Bitmap) {
