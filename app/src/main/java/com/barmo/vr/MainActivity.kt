@@ -336,9 +336,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.barmo_text_primary))
         })
         box.addView(TextView(this).apply {
-            text = "Native spatial desktop tuned for ${deviceCapabilities.model} (${deviceCapabilities.sensorSummary}).
-
-Third-party apps launch externally via Android Intents; web apps run inside BARMO WebView windows."
+            text = "Native spatial desktop tuned for ${deviceCapabilities.model} (${deviceCapabilities.sensorSummary}).\n\nThird-party apps launch externally via Android Intents; web apps run inside BARMO WebView windows."
             textSize = 12f
             setPadding(0, 12, 0, 18)
             setTextColor(getColor(R.color.barmo_text_secondary))
@@ -645,10 +643,8 @@ Third-party apps launch externally via Android Intents; web apps run inside BARM
         }
 
         val info = TextView(this).apply {
-            text = "Device: ${deviceCapabilities.compactTelemetry()}
-" +
-                "Gyroscope: ${deviceCapabilities.hasGyroscope} | RotationVector: ${deviceCapabilities.hasRotationVector}
-" +
+            text = "Device: ${deviceCapabilities.compactTelemetry()}\n" +
+                "Gyroscope: ${deviceCapabilities.hasGyroscope} | RotationVector: ${deviceCapabilities.hasRotationVector}\n" +
                 "Hand Tracking Model: ${if (handTracker.isAvailable) "Loaded" else "Missing (Touch Fallback)"}"
             textSize = 11f
             setTextColor(getColor(R.color.barmo_text_secondary))
