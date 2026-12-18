@@ -12,6 +12,7 @@ class VrGlSurfaceView @JvmOverloads constructor(
 
     private val headTracker = HeadTracker(context)
     val renderer = VrStereoRenderer(headTracker)
+    private var renderScale = 1f
 
     init {
         setEGLContextClientVersion(2)
@@ -32,6 +33,11 @@ class VrGlSurfaceView @JvmOverloads constructor(
         super.onPause()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        applyRenderScale(w, h)
+    }
+
     fun recenter() {
         headTracker.recenter()
     }
@@ -40,5 +46,22 @@ class VrGlSurfaceView @JvmOverloads constructor(
 
     fun updateCalibration(calibration: VrCalibration) {
         renderer.calibration = calibration
+    }
+
+    fun updateRenderScale(scale: Float) {
+        renderScale = scale.coerceIn(0.5f, 1f)
+        applyRenderScale(width, height)
+    }
+
+    private fun applyRenderScale(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        if (renderScale >= 0.999f) {
+            holder.setSizeFromLayout()
+        } else {
+            holder.setFixedSize(
+                (width * renderScale).toInt().coerceAtLeast(1),
+                (height * renderScale).toInt().coerceAtLeast(1)
+            )
+        }
     }
 }

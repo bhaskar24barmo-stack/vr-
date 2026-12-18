@@ -51,6 +51,12 @@ class WindowManager {
         _windows.value = _windows.value.filterNot { it.id == windowId }
     }
 
+    fun minimize(windowId: String) {
+        _windows.value = _windows.value.map {
+            if (it.id == windowId) it.copy(isMinimized = true) else it
+        }
+    }
+
     fun focus(windowId: String) {
         _windows.value = _windows.value.map {
             if (it.id == windowId) it.copy(zIndex = zCounter++, isMinimized = false) else it

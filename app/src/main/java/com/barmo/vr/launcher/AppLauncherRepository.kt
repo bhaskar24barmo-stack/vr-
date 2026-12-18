@@ -78,7 +78,11 @@ class AppLauncherRepository(
     suspend fun launchExternalApp(packageName: String, label: String): Boolean {
         val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launchIntent)
+        try {
+            context.startActivity(launchIntent)
+        } catch (_: Exception) {
+            return false
+        }
         withContext(Dispatchers.IO) {
             val prev = database.recentAppDao().getByPackage(packageName)
             database.recentAppDao().upsert(

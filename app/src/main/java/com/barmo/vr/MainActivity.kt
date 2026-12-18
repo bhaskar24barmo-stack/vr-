@@ -3,6 +3,8 @@ package com.barmo.vr
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -25,6 +27,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.barmo.vr.browser.BarmoWebViewClient
 import com.barmo.vr.browser.BrowserShortcuts
@@ -68,8 +71,25 @@ class MainActivity : AppCompatActivity() {
     private var currentSettings = BarmoSettings()
     private var currentProfile = PerformanceProfile.forMode(PerformanceMode.STANDARD)
     private var isVrMode = false
-    private var draggingWindowId: String? = null
     private var cameraPermissionRequested = false
+    private var handPointerDownTime = 0L
+    private var handPointerX = 0f
+    private var handPointerY = 0f
+    private var thermalLowMode = false
+
+    private val thermalStatusListener = PowerManager.OnThermalStatusChangedListener { status ->
+        runOnUiThread {
+            val shouldThrottle = status >= PowerManager.THERMAL_STATUS_MODERATE
+            if (thermalLowMode != shouldThrottle) {
+                thermalLowMode = shouldThrottle
+                applyPerformanceProfile()
+                if (::cameraController.isInitialized && cameraController.running) {
+                    cameraController.stop()
+                    startCameraPassthrough()
+                }
+            }
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -103,6 +123,10 @@ class MainActivity : AppCompatActivity() {
 
         val app = application as BarmoApp
         deviceCapabilities = DeviceCapabilities.detect(this)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (getSystemService(POWER_SERVICE) as PowerManager)
+                .addThermalStatusListener(ContextCompat.getMainExecutor(this), thermalStatusListener)
+        }
         appLauncherRepository = AppLauncherRepository(this, app.database)
         workspaceManager = WorkspaceManager(app.database)
         screenCaptureManager = ScreenCaptureManager(this)
@@ -156,6 +180,12 @@ class MainActivity : AppCompatActivity() {
         cameraController.start(this, binding.cameraPreviewView, currentProfile)
     }
 
+    private fun applyPerformanceProfile() {
+        val mode = if (thermalLowMode) PerformanceMode.LOW else currentSettings.performanceMode
+        currentProfile = PerformanceProfile.forMode(mode)
+        binding.vrGlSurfaceView.updateRenderScale(currentProfile.glRenderScale)
+    }
+
     private fun setupDockListeners() {
         binding.btnApps.setOnClickListener { openOrFocusWindow(WindowType.LAUNCHER, "Android Apps") }
         binding.btnBrowser.setOnClickListener {
@@ -196,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             app.settingsRepository.settingsFlow.collect { settings ->
                 currentSettings = settings
-                currentProfile = PerformanceProfile.forMode(settings.performanceMode)
+                applyPerformanceProfile()
                 binding.vrGlSurfaceView.updateCalibration(settings.calibration)
                 if (!settings.passthroughEnabled) {
                     binding.cameraPreviewView.visibility = View.GONE
@@ -249,12 +279,14 @@ class MainActivity : AppCompatActivity() {
             } else {
                 val lp = existing.layoutParams as FrameLayout.LayoutParams
                 lp.width = w.widthPx
-                lp.height = w.heightPx
+                lp.height = if (w.isMinimized) 64 else w.heightPx
                 existing.layoutParams = lp
                 existing.x = w.x
                 existing.y = w.y
                 existing.elevation = w.zIndex.toFloat()
             }
+            windowViews[w.id]?.findViewWithTag<View>("window-body")?.visibility =
+                if (w.isMinimized) View.GONE else View.VISIBLE
         }
     }
 
@@ -263,7 +295,10 @@ class MainActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_panel_glass)
-            layoutParams = FrameLayout.LayoutParams(window.widthPx, window.heightPx)
+            layoutParams = FrameLayout.LayoutParams(
+                window.widthPx,
+                if (window.isMinimized) 64 else window.heightPx
+            )
             x = window.x
             y = window.y
             elevation = window.zIndex.toFloat()
@@ -289,7 +324,40 @@ class MainActivity : AppCompatActivity() {
             setPadding(20, 4, 20, 4)
             setOnClickListener { windowManager.close(window.id) }
         }
+        val minimizeBtn = Button(this).apply {
+            text = "▁"
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(12, 4, 12, 4)
+            setOnClickListener { windowManager.minimize(window.id) }
+        }
+        val shrinkBtn = Button(this).apply {
+            text = "−"
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(12, 4, 12, 4)
+            setOnClickListener {
+                val current = windowManager.windows.value.firstOrNull { it.id == window.id } ?: return@setOnClickListener
+                windowManager.resize(window.id, current.widthPx - 80, current.heightPx - 60)
+            }
+        }
+        val growBtn = Button(this).apply {
+            text = "+"
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(12, 4, 12, 4)
+            setOnClickListener {
+                val current = windowManager.windows.value.firstOrNull { it.id == window.id } ?: return@setOnClickListener
+                windowManager.resize(window.id, current.widthPx + 80, current.heightPx + 60)
+            }
+        }
         header.addView(titleTv)
+        header.addView(shrinkBtn)
+        header.addView(growBtn)
+        header.addView(minimizeBtn)
         header.addView(closeBtn)
 
         var downRawX = 0f
@@ -327,6 +395,8 @@ class MainActivity : AppCompatActivity() {
             WindowType.WORKSPACE -> buildWorkspaceBody()
             WindowType.SETTINGS -> buildSettingsBody()
         }
+        body.tag = "window-body"
+        body.visibility = if (window.isMinimized) View.GONE else View.VISIBLE
         container.addView(body, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
@@ -382,6 +452,21 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(searchInput)
 
+        var filterMode = "all"
+        var refreshLauncher: () -> Unit = {}
+        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("All" to "all", "Favorites" to "favorites", "Recent" to "recent").forEach { (title, mode) ->
+            filterRow.addView(Button(this).apply {
+                text = title
+                textSize = 10f
+                setOnClickListener {
+                    filterMode = mode
+                    refreshLauncher()
+                }
+            })
+        }
+        root.addView(filterRow)
+
         val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(listContainer) }
         root.addView(scroll, LinearLayout.LayoutParams(
@@ -391,20 +476,33 @@ class MainActivity : AppCompatActivity() {
         fun refresh(query: String) {
             lifecycleScope.launch {
                 val apps = appLauncherRepository.loadLaunchableApps(query)
+                val recents = appLauncherRepository.observeRecents().first()
+                val recentOrder = recents.mapIndexed { index, recent -> recent.packageName to index }.toMap()
+                val visibleApps = when (filterMode) {
+                    "favorites" -> apps.filter { it.isFavorite }
+                    "recent" -> apps.filter { it.packageName in recentOrder }
+                        .sortedBy { recentOrder[it.packageName] }
+                    else -> apps
+                }
                 listContainer.removeAllViews()
-                if (apps.isEmpty()) {
+                if (visibleApps.isEmpty()) {
                     listContainer.addView(TextView(this@MainActivity).apply {
-                        text = "No matching launchable apps found."
+                        text = when (filterMode) {
+                            "favorites" -> "No matching favorites yet. Use Fav on an app to add it."
+                            "recent" -> "No matching recently launched apps yet."
+                            else -> "No matching launchable apps found."
+                        }
                         setTextColor(getColor(R.color.barmo_text_secondary))
                         setPadding(8, 16, 8, 16)
                     })
                     return@launch
                 }
-                apps.take(40).forEach { app ->
+                visibleApps.forEach { app ->
                     listContainer.addView(createAppRow(app) { refresh(query) })
                 }
             }
         }
+        refreshLauncher = { refresh(searchInput.text.toString()) }
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -475,6 +573,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val webView = WebView(this)
+        var failedUrl: String? = null
+        var externalFallbackButton: Button? = null
         val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
@@ -486,10 +586,13 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     urlInput.setText(url)
                     progressBar.visibility = if (loading) View.VISIBLE else View.GONE
+                    if (loading) externalFallbackButton?.visibility = View.GONE
                 }
             },
             onIncompatibleUrl = { badUrl ->
                 runOnUiThread {
+                    failedUrl = badUrl
+                    externalFallbackButton?.visibility = View.VISIBLE
                     Toast.makeText(
                         this,
                         "Page may require external browser: $badUrl",
@@ -505,7 +608,8 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
         }
         webView.webViewClient = client
         webView.webChromeClient = object : WebChromeClient() {
@@ -554,6 +658,18 @@ class MainActivity : AppCompatActivity() {
                 client.openExternally(webView.url ?: urlInput.text.toString())
             }
         })
+        externalFallbackButton = Button(this).apply {
+            text = "Open failed page externally"
+            textSize = 9f
+            visibility = View.GONE
+            setOnClickListener {
+                val target = failedUrl ?: webView.url ?: urlInput.text.toString()
+                if (!client.openExternally(target)) {
+                    Toast.makeText(this@MainActivity, "No external browser can open this page", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        navBar.addView(externalFallbackButton)
 
         val shortcutsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         BrowserShortcuts.DEFAULT.forEach { sc ->
@@ -695,6 +811,26 @@ class MainActivity : AppCompatActivity() {
         col.addView(handSwitch)
 
         col.addView(TextView(this).apply {
+            text = "Stereo Separation (IPD)"
+            setTextColor(getColor(R.color.barmo_text_primary))
+            setPadding(0, 14, 0, 0)
+        })
+        col.addView(SeekBar(this).apply {
+            max = 60
+            progress = ((currentSettings.calibration.ipdOffset - 0.02f) * 1000f).toInt().coerceIn(0, 60)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val updated = currentSettings.calibration.copy(ipdOffset = 0.02f + value / 1000f)
+                    binding.vrGlSurfaceView.updateCalibration(updated)
+                    lifecycleScope.launch { app.settingsRepository.updateCalibration(updated) }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+        })
+
+        col.addView(TextView(this).apply {
             text = "VR Interface Distance"
             setTextColor(getColor(R.color.barmo_text_primary))
             setPadding(0, 14, 0, 0)
@@ -747,32 +883,42 @@ class MainActivity : AppCompatActivity() {
                 binding.handCursorView.visibility = View.VISIBLE
                 binding.handCursorView.x = event.x * w
                 binding.handCursorView.y = event.y * h
+                handPointerX = event.x * w
+                handPointerY = event.y * h
             }
             is GestureEvent.PinchSelect -> {
                 val px = event.x * w
                 val py = event.y * h
-                val hit = windowManager.windows.value
-                    .sortedByDescending { it.zIndex }
-                    .firstOrNull { win ->
-                        px >= win.x && px <= win.x + win.widthPx &&
-                            py >= win.y && py <= win.y + win.heightPx
-                    }
-                if (hit != null) {
-                    draggingWindowId = hit.id
-                    windowManager.focus(hit.id)
-                }
+                handPointerDownTime = SystemClock.uptimeMillis()
+                handPointerX = px
+                handPointerY = py
+                dispatchHandTouch(MotionEvent.ACTION_DOWN, px, py)
             }
             is GestureEvent.DragUpdate -> {
-                val id = draggingWindowId ?: return
-                val win = windowManager.windows.value.firstOrNull { it.id == id } ?: return
-                windowManager.move(id, win.x + event.deltaX * w, win.y + event.deltaY * h)
+                handPointerX = event.x * w
+                handPointerY = event.y * h
+                dispatchHandTouch(MotionEvent.ACTION_MOVE, handPointerX, handPointerY)
             }
             is GestureEvent.DragEnd -> {
-                draggingWindowId = null
+                if (handPointerDownTime != 0L) {
+                    dispatchHandTouch(MotionEvent.ACTION_UP, handPointerX, handPointerY)
+                    handPointerDownTime = 0L
+                }
             }
             is GestureEvent.OpenGestureMenu -> {
                 openOrFocusWindow(WindowType.WORKSPACE, "Workspaces")
             }
+        }
+    }
+
+    private fun dispatchHandTouch(action: Int, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val downTime = if (action == MotionEvent.ACTION_DOWN) now else handPointerDownTime
+        val touch = MotionEvent.obtain(downTime, now, action, x, y, 0)
+        try {
+            binding.rootContainer.dispatchTouchEvent(touch)
+        } finally {
+            touch.recycle()
         }
     }
 
@@ -803,6 +949,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (getSystemService(POWER_SERVICE) as PowerManager)
+                .removeThermalStatusListener(thermalStatusListener)
+        }
         super.onDestroy()
         cameraController.release()
         handTracker.close()

@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import kotlin.math.atan2
+import kotlin.math.sqrt
 
 /**
  * Hardware-adaptive head orientation tracker.
@@ -89,6 +91,14 @@ class HeadTracker(context: Context) : SensorEventListener {
             SensorManager.getOrientation(rotationMatrix, orientationAngles)
             yawRad = orientationAngles[0] - baseYawRad
             pitchRad = orientationAngles[1] - basePitchRad
+        } else if (magnetometer == null && accelerometer != null) {
+            // Gravity provides pitch/tilt only; yaw is intentionally unavailable without a compass.
+            val tiltPitch = atan2(
+                -accelValues[0],
+                sqrt(accelValues[1] * accelValues[1] + accelValues[2] * accelValues[2])
+            )
+            yawRad = 0f
+            pitchRad = tiltPitch - basePitchRad
         }
     }
 

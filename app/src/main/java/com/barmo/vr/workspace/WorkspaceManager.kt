@@ -32,6 +32,7 @@ class WorkspaceManager(private val database: BarmoDatabase) {
                         put("heightPx", w.heightPx)
                         put("payloadUrl", w.payloadUrl ?: "")
                         put("zIndex", w.zIndex)
+                        put("isMinimized", w.isMinimized)
                     }
                 )
             }
@@ -64,7 +65,8 @@ class WorkspaceManager(private val database: BarmoDatabase) {
                     widthPx = obj.optInt("widthPx", 580),
                     heightPx = obj.optInt("heightPx", 400),
                     payloadUrl = obj.optString("payloadUrl").ifBlank { null },
-                    zIndex = obj.optInt("zIndex", i + 1)
+                    zIndex = obj.optInt("zIndex", i + 1),
+                    isMinimized = obj.optBoolean("isMinimized", false)
                 )
             )
         }
