@@ -27,14 +27,21 @@ class CameraPassthroughController(
     private var cameraProvider: ProcessCameraProvider? = null
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var isStarted = false
+    private var startPending = false
+    private var requestId = 0
 
     fun start(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
         profile: PerformanceProfile
     ) {
+        if (isStarted || startPending) return
+        startPending = true
+        val thisRequest = ++requestId
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
+            if (thisRequest != requestId) return@addListener
+            startPending = false
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -93,6 +100,8 @@ class CameraPassthroughController(
     }
 
     fun stop() {
+        requestId++
+        startPending = false
         cameraProvider?.unbindAll()
         isStarted = false
     }

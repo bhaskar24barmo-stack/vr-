@@ -69,13 +69,16 @@ class MainActivity : AppCompatActivity() {
     private var currentProfile = PerformanceProfile.forMode(PerformanceMode.STANDARD)
     private var isVrMode = false
     private var draggingWindowId: String? = null
+    private var cameraPermissionRequested = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        cameraPermissionRequested = false
         if (results[android.Manifest.permission.CAMERA] == true) {
             startCameraPassthrough()
         } else {
+            binding.cameraPreviewView.visibility = View.GONE
             Toast.makeText(this, R.string.camera_permission_needed, Toast.LENGTH_LONG).show()
         }
     }
@@ -140,18 +143,12 @@ class MainActivity : AppCompatActivity() {
         setupDockListeners()
         observeSettingsAndWindows()
 
-        if (PermissionManager.hasCameraPermission(this)) {
-            startCameraPassthrough()
-        } else {
-            permissionLauncher.launch(PermissionManager.requiredStartupPermissions())
-        }
-
         // Open default home hub window
         openOrFocusWindow(WindowType.HOME, "BARMO VR Home")
     }
 
     private fun startCameraPassthrough() {
-        if (!currentSettings.passthroughEnabled) {
+        if (!currentSettings.passthroughEnabled || !PermissionManager.hasCameraPermission(this)) {
             binding.cameraPreviewView.visibility = View.GONE
             return
         }
@@ -201,8 +198,20 @@ class MainActivity : AppCompatActivity() {
                 currentSettings = settings
                 currentProfile = PerformanceProfile.forMode(settings.performanceMode)
                 binding.vrGlSurfaceView.updateCalibration(settings.calibration)
-                binding.cameraPreviewView.visibility =
-                    if (settings.passthroughEnabled) View.VISIBLE else View.GONE
+                if (!settings.passthroughEnabled) {
+                    binding.cameraPreviewView.visibility = View.GONE
+                    cameraController.stop()
+                } else if (PermissionManager.hasCameraPermission(this@MainActivity)) {
+                    binding.cameraPreviewView.visibility = View.VISIBLE
+                    startCameraPassthrough()
+                } else {
+                    binding.cameraPreviewView.visibility = View.GONE
+                    cameraController.stop()
+                    if (!cameraPermissionRequested) {
+                        cameraPermissionRequested = true
+                        permissionLauncher.launch(arrayOf(android.Manifest.permission.CAMERA))
+                    }
+                }
             }
         }
 
