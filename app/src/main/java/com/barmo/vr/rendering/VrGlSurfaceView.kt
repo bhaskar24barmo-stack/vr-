@@ -1,6 +1,7 @@
 package com.barmo.vr.rendering
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
@@ -43,6 +44,11 @@ class VrGlSurfaceView @JvmOverloads constructor(
     }
 
     fun sensorModeName(): String = headTracker.modeName
+
+    fun submitBrowserBitmap(bitmap: Bitmap) {
+        renderer.submitBrowserBitmap(bitmap)
+        requestRender()
+    }
 
     fun updateCalibration(calibration: VrCalibration) {
         renderer.calibration = calibration
