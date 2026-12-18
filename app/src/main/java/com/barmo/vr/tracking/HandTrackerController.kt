@@ -2,6 +2,7 @@ package com.barmo.vr.tracking
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
@@ -50,6 +51,10 @@ class HandTrackerController(
                 .setResultListener { result, _ -> handleResult(result) }
                 .setErrorListener { err ->
                     Log.e(TAG, "MediaPipe error", err)
+                    isAvailable = false
+                    handLandmarker?.close()
+                    handLandmarker = null
+                    onState(HandLandmarkState(detected = false, timestampMs = SystemClock.uptimeMillis()))
                     onStatusMessage("Touch Mode (Tracking Error)")
                 }
                 .build()
@@ -71,14 +76,35 @@ class HandTrackerController(
         lastAnalyzedMs = now
 
         try {
+            val plane = imageProxy.planes.firstOrNull() ?: return
+            val source = plane.buffer.duplicate()
+            val start = source.position()
+            val pixels = IntArray(imageProxy.width * imageProxy.height)
+            for (y in 0 until imageProxy.height) {
+                val rowStart = start + y * plane.rowStride
+                for (x in 0 until imageProxy.width) {
+                    val pixelStart = rowStart + x * plane.pixelStride
+                    val red = source.get(pixelStart).toInt() and 0xff
+                    val green = source.get(pixelStart + 1).toInt() and 0xff
+                    val blue = source.get(pixelStart + 2).toInt() and 0xff
+                    val alpha = source.get(pixelStart + 3).toInt() and 0xff
+                    pixels[y * imageProxy.width + x] =
+                        (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+                }
+            }
             val bitmap = Bitmap.createBitmap(
+                pixels,
                 imageProxy.width,
                 imageProxy.height,
                 Bitmap.Config.ARGB_8888
             )
-            imageProxy.planes[0].buffer.rewind()
-            bitmap.copyPixelsFromBuffer(imageProxy.planes[0].buffer)
-            val mpImage = BitmapImageBuilder(bitmap).build()
+            val rotation = imageProxy.imageInfo.rotationDegrees
+            val oriented = if (rotation == 0) bitmap else {
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply {
+                    postRotate(rotation.toFloat())
+                }, true).also { if (it !== bitmap) bitmap.recycle() }
+            }
+            val mpImage = BitmapImageBuilder(oriented).build()
             landmarker.detectAsync(mpImage, now)
         } catch (t: Throwable) {
             Log.e(TAG, "Frame processing failed", t)
